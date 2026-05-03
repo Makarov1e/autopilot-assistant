@@ -95,29 +95,89 @@ const ACCEL = 2;   // km/h per frame
 const DECEL = 4;
 const SPEED_TO_T = 1 / 40000; // km/h → t-units/frame approx
 
-export function stepVehicle(prev: VehicleState): VehicleState {
-  let { speed, targetSpeed, t, lane, mode } = prev;
+// Cooldown for lane changes (ms)
+const LANE_CHANGE_COOLDOWN = 3500;
+// How fast visualLane animates toward logical lane (per frame, 0..1 scale)
+const VISUAL_LANE_SPEED = 0.028; // ~36 frames ≈ 0.6 s at 60 fps
 
-  // Autopilot: adapt target speed to keep safe distance
+let _lastLaneChange = 0;
+export let _pendingLaneChangeAlert = false;
+
+/**
+ * Check whether the target lane is clear enough to merge into.
+ * Checks ahead AND behind the player to avoid side collisions.
+ */
+function isLaneClear(t: number, targetLane: number, npcs: NPC[]): boolean {
+  for (const npc of npcs) {
+    if (npc.lane !== targetLane) continue;
+    const ahead  = ((npc.t - t + 1) % 1);
+    const behind = ((t - npc.t + 1) % 1);
+    // Wider safety window for adjacent lane merging
+    if (ahead < 0.14 || behind < 0.08) return false;
+  }
+  return true;
+}
+
+export function stepVehicle(prev: VehicleState): VehicleState {
+  let { speed, targetSpeed, t, lane, visualLane, mode, isChangingLane } = prev;
+  _pendingLaneChangeAlert = false;
+
+  // ── Autopilot decision ────────────────────────────────────────────────────
   if (mode === 'autopilot') {
     const fd = prev.sensors.frontDistance;
-    if (fd < 15) {
-      targetSpeed = Math.max(20, targetSpeed - 10);
-    } else if (fd > 40 && targetSpeed < prev.sensors.speedLimit) {
+    const now = Date.now();
+    const cooldownElapsed = now - _lastLaneChange > LANE_CHANGE_COOLDOWN;
+
+    if (fd < 40 && !isChangingLane) {
+      // Obstacle within 40 m — try to change lane
+      const otherLane = 1 - lane;
+
+      if (cooldownElapsed && isLaneClear(t, otherLane, prev.npcs)) {
+        // ✅ Lane clear — commit to lane change
+        lane = otherLane;
+        isChangingLane = true;
+        _lastLaneChange = now;
+        _pendingLaneChangeAlert = true;
+        // Maintain speed during overtake
+        targetSpeed = prev.sensors.speedLimit;
+      } else {
+        // ⛔ Can't change — brake proportionally to proximity
+        if (fd < 12) {
+          targetSpeed = Math.max(15, speed - 15);
+        } else if (fd < 25) {
+          targetSpeed = Math.max(25, speed - 8);
+        } else {
+          targetSpeed = Math.max(35, speed - 3);
+        }
+      }
+    } else if (fd > 55 && targetSpeed < prev.sensors.speedLimit) {
+      // Road ahead clear — accelerate back to limit
       targetSpeed = Math.min(prev.sensors.speedLimit, targetSpeed + 5);
     }
   }
 
-  // Accelerate / decelerate toward target
+  // ── Smooth visual lane animation ──────────────────────────────────────────
+  if (visualLane < lane) {
+    visualLane = Math.min(lane, visualLane + VISUAL_LANE_SPEED);
+  } else if (visualLane > lane) {
+    visualLane = Math.max(lane, visualLane - VISUAL_LANE_SPEED);
+  }
+  // Mark animation complete when visual catches up to logical lane
+  if (Math.abs(visualLane - lane) < 0.01) {
+    visualLane = lane;
+    isChangingLane = false;
+  }
+
+  // ── Accelerate / decelerate toward target ─────────────────────────────────
   if (speed < targetSpeed) speed = Math.min(targetSpeed, speed + ACCEL);
   else if (speed > targetSpeed) speed = Math.max(targetSpeed, speed - DECEL);
-
   speed = Math.max(0, Math.min(180, speed));
 
-  // Advance along oval
+  // ── Advance along oval ────────────────────────────────────────────────────
   t = (t + speed * SPEED_TO_T) % 1;
 
-  const pos = ovalPoint(t, lane);
+  // Use visualLane for heading calculation so it turns smoothly with the animation
+  const pos = ovalPoint(t, visualLane);
 
   const sensors = computeSensors({ t, lane, speed }, prev.npcs);
 
@@ -130,6 +190,8 @@ export function stepVehicle(prev: VehicleState): VehicleState {
     speed,
     targetSpeed,
     lane,
+    visualLane,
+    isChangingLane,
     heading: pos.heading,
     sensors,
     npcs,
@@ -148,13 +210,25 @@ let _alertCooldown: Record<AlertType, number> = {
   mode_change: 0,
 };
 
-export function generateAlerts(state: VehicleState, now: number): TripAlert[] {
+export function generateAlerts(state: VehicleState, now: number, laneChanged = false): TripAlert[] {
   const alerts: TripAlert[] = [];
   const push = (type: AlertType, priority: AlertPriority, message: string, cooldown = 4000) => {
     if (now - (_alertCooldown[type] ?? 0) < cooldown) return;
     _alertCooldown[type] = now;
     alerts.push({ id: `${type}-${now}`, timestamp: now, type, priority, message });
   };
+
+  // Lane change notification (instant, no cooldown check needed — engine throttles it)
+  if (laneChanged) {
+    const laneLabel = state.lane === 0 ? 'внутреннюю' : 'внешнюю';
+    alerts.push({
+      id: `lane_change-${now}`,
+      timestamp: now,
+      type: 'mode_change',
+      priority: 'info',
+      message: `Автопилот: перестроение → ${laneLabel} полосу`,
+    });
+  }
 
   const fd = state.sensors.frontDistance;
   if (fd < 10) push('collision_warning', 'danger', `Экстренное торможение! Дистанция ${fd.toFixed(0)} м`);

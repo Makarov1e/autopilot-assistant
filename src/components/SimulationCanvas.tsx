@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useSimStore } from '../useSimStore';
-import { ovalPoint, TRACK, stepVehicle, generateAlerts, resetAlertCooldowns } from '../simulationEngine';
+import { ovalPoint, TRACK, stepVehicle, generateAlerts, resetAlertCooldowns, _pendingLaneChangeAlert } from '../simulationEngine';
 
 const W = 600, H = 500;
 const SAMPLE_INTERVAL = 1000; // ms
@@ -39,26 +39,54 @@ function drawTrack(ctx: CanvasRenderingContext2D) {
   ctx.fill();
 }
 
-function drawCar(ctx: CanvasRenderingContext2D, x: number, y: number, heading: number, color: string, isPlayer: boolean) {
+function drawCar(
+  ctx: CanvasRenderingContext2D,
+  x: number, y: number,
+  heading: number,
+  color: string,
+  isPlayer: boolean,
+  laneChangeDir: 0 | 1 | -1 = 0, // -1 = moving inward (lane 1→0), +1 = outward (lane 0→1)
+) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate((heading * Math.PI) / 180);
   const w = isPlayer ? 16 : 13;
   const h = isPlayer ? 26 : 22;
+
+  // Glow during lane change
+  if (isPlayer && laneChangeDir !== 0) {
+    ctx.shadowColor = '#facc15';
+    ctx.shadowBlur = 14;
+  }
+
   // Body
   ctx.beginPath();
   ctx.roundRect(-w / 2, -h / 2, w, h, 4);
   ctx.fillStyle = color;
   ctx.fill();
+  ctx.shadowBlur = 0;
+
   // Windshield
   ctx.fillStyle = isPlayer ? '#7dd3fc' : '#93c5fd80';
   ctx.fillRect(-w / 2 + 2, -h / 2 + 3, w - 4, h * 0.3);
+
   // Headlights
   if (isPlayer) {
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(-w / 2 + 1, -h / 2, 4, 4);
     ctx.fillRect(w / 2 - 5, -h / 2, 4, 4);
   }
+
+  // Lane-change arrow indicator (drawn in car-local space, right side = outward)
+  if (isPlayer && laneChangeDir !== 0) {
+    const arrowX = laneChangeDir * (w / 2 + 7);
+    ctx.fillStyle = '#facc15';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(laneChangeDir > 0 ? '▶' : '◀', arrowX, 0);
+  }
+
   ctx.restore();
 }
 
@@ -91,7 +119,7 @@ export default function SimulationCanvas() {
 
       // Alerts
       const now = Date.now();
-      const newAlerts = generateAlerts(next, now);
+      const newAlerts = generateAlerts(next, now, _pendingLaneChangeAlert);
       newAlerts.forEach(pushAlert);
 
       // Speed sample every second
@@ -117,9 +145,12 @@ export default function SimulationCanvas() {
       drawCar(ctx, pos.x, pos.y, pos.heading, npc.color, false);
     });
 
-    // Player car
-    const playerPos = ovalPoint(v.t, v.lane);
-    drawCar(ctx, playerPos.x, playerPos.y, playerPos.heading, '#3b82f6', true);
+    // Player car — use visualLane for smooth rendering
+    const playerPos = ovalPoint(v.t, v.visualLane ?? v.lane);
+    const laneChangeDir = v.isChangingLane
+      ? ((v.lane > (v.visualLane ?? v.lane) ? 1 : -1) as 1 | -1)
+      : 0;
+    drawCar(ctx, playerPos.x, playerPos.y, playerPos.heading, '#3b82f6', true, laneChangeDir);
 
     // Radar range circle (subtle)
     ctx.beginPath();

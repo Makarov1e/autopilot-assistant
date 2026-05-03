@@ -40,11 +40,13 @@ export interface VehicleState {
   t: number;           // 0..1 oval progress
   speed: number;       // km/h
   targetSpeed: number; // km/h
-  lane: number;        // 0 | 1
+  lane: number;        // 0 | 1  (logical lane — used for physics & sensors)
+  visualLane: number;  // fractional lane for smooth rendering (animates toward lane)
   heading: number;     // degrees (visual only)
   mode: DriveMode;
   sensors: SensorData;
   npcs: NPC[];
+  isChangingLane: boolean; // true while lane-change animation is in progress
 }
 
 export interface TripAlert {

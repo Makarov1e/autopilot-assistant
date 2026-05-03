@@ -10,6 +10,8 @@ function makeInitialVehicle(): VehicleState {
     speed: 0,
     targetSpeed: 60,
     lane: 0,
+    visualLane: 0,
+    isChangingLane: false,
     heading: 0,
     mode: 'manual',
     sensors: computeSensors({ t: 0, lane: 0, speed: 0 }, npcs),
